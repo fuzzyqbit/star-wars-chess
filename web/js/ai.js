@@ -1,8 +1,21 @@
 // Lightweight minimax AI. No Stockfish dependency — keeps GH Pages static
-// and zero-vendor. Skill 0..6 maps to search depth; adapts to player's
+// and zero-vendor. Skill 0..4 maps to search depth and mistake rate; adapts to player's
 // average centipawn loss across a rolling window (mirrors AdaptiveAI).
 
+import { applyTemperature, pickIndex } from "./sampler.js";
+
 const STORAGE_KEY = "swchess_rating";
+
+// Easier than before: the AI never searches deeper than two plies and never
+// goes above skill 4. It picks among its candidate moves with a temperature
+// (borrowed from Chess Ladder), so at low skill it plays natural-looking
+// mistakes instead of always finding the best move.
+export const MAX_SKILL = 4;
+const START_SKILL = 1;
+// Higher = flatter odds = more mistakes. Index is the skill (0..MAX_SKILL).
+const TEMPERATURE = [3, 2.4, 1.8, 1.3, 1];
+// A pawn's worth of score difference makes a move e times less likely at T = 1.
+const SCORE_SCALE = 100;
 
 const PIECE_VALUES = {
   p: 100, n: 320, b: 330, r: 500, q: 900, k: 0,
@@ -152,8 +165,9 @@ function negamax(chess, depth, alpha, beta) {
 }
 
 export class AdaptiveAI {
-  constructor() {
-    this.skill = 3; // 0..6
+  constructor({ random = Math.random } = {}) {
+    this.random = random;
+    this.skill = START_SKILL; // 0..MAX_SKILL
     this.cplWindow = []; // recent player centipawn losses
     this._load();
   }
@@ -163,7 +177,7 @@ export class AdaptiveAI {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return;
       const data = JSON.parse(raw);
-      this.skill = Math.max(0, Math.min(6, data.skill ?? 3));
+      this.skill = Math.max(0, Math.min(MAX_SKILL, data.skill ?? START_SKILL));
       this.cplWindow = (data.cpl || []).slice(-10);
     } catch (_) {}
   }
@@ -178,34 +192,35 @@ export class AdaptiveAI {
   }
 
   statusText() {
-    return `AI skill ${this.skill}/6   depth ${this._depth()}`;
+    return `AI skill ${this.skill}/${MAX_SKILL}   depth ${this._depth()}`;
   }
 
   _depth() {
-    // Map skill 0..6 -> depth 1..4.
-    if (this.skill <= 0) return 1;
-    if (this.skill <= 2) return 2;
-    if (this.skill <= 4) return 3;
-    return 4;
+    // Skill 0..2 only looks at its own move; 3..4 also sees the reply.
+    return this.skill <= 2 ? 1 : 2;
   }
 
   getMove(chessApi) {
     const moves = chessApi.moves({ verbose: true });
     if (!moves.length) return null;
 
-    // Add randomness at low skill: weighted blend of random vs best.
-    if (this.skill <= 1) {
-      if (Math.random() < 0.6 - this.skill * 0.2) {
-        return moves[Math.floor(Math.random() * moves.length)];
-      }
-    }
-
-    // Clone via FEN to keep search isolated.
+    // Score every legal move on a clone, best first.
     const clone = new chessApi.constructor(chessApi.fen());
-    const { move } = negamax(
-      clone, this._depth(), -Infinity, Infinity,
+    const depth = this._depth();
+    const scored = moves.map((m) => {
+      clone.move(m);
+      const score = -negamax(clone, depth - 1, -Infinity, Infinity).score;
+      clone.undo();
+      return { m, score };
+    }).sort((x, y) => y.score - x.score);
+
+    // Turn the scores into odds, flatten them by the skill's temperature, and pick.
+    const best = scored[0].score;
+    const odds = applyTemperature(
+      scored.map((x) => Math.exp((x.score - best) / SCORE_SCALE)),
+      TEMPERATURE[this.skill],
     );
-    return move || moves[0];
+    return scored[pickIndex(odds, this.random)].m;
   }
 
   observePlayerMove(chessBefore, playedMove) {
@@ -228,7 +243,7 @@ export class AdaptiveAI {
 
   observeGameResult(playerWon, isDraw) {
     if (isDraw) return;
-    if (playerWon) this.skill = Math.min(6, this.skill + 1);
+    if (playerWon) this.skill = Math.min(MAX_SKILL, this.skill + 1);
     else this.skill = Math.max(0, this.skill - 1);
     this._save();
   }
@@ -237,7 +252,7 @@ export class AdaptiveAI {
     if (this.cplWindow.length < 5) return;
     const avg = this.cplWindow.reduce((a, b) => a + b, 0)
       / this.cplWindow.length;
-    if (avg < 60) this.skill = Math.min(6, this.skill + 1);
+    if (avg < 60) this.skill = Math.min(MAX_SKILL, this.skill + 1);
     else if (avg > 200) this.skill = Math.max(0, this.skill - 1);
   }
 

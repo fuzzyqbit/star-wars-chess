@@ -69,3 +69,12 @@ html, body {
   /* iOS: prevent rubber-band scroll. */
   body { position: fixed; width: 100%; }
 }
+
+/* Phone layout: the game's height was chosen to match the screen, so the
+   canvas simply fills the usable area. */
+#board.phone {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+}

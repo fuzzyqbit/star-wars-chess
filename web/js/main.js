@@ -1,26 +1,32 @@
 import { Chess } from "../vendor/chess.mjs";
-import { Game, WINDOW_W, WINDOW_H } from "./game.js";
+import { Game, WINDOW_W, DESKTOP_H as WINDOW_H_DESKTOP } from "./game.js";
 
 async function boot() {
   const canvas = document.getElementById("board");
   if (!canvas) return;
 
-  // Devicepixel-ratio crispness.
+  const app = document.getElementById("app");
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = WINDOW_W * dpr;
-  canvas.height = WINDOW_H * dpr;
-  canvas.style.aspectRatio = `${WINDOW_W} / ${WINDOW_H}`;
   const ctx = canvas.getContext("2d");
-  ctx.scale(dpr, dpr);
-  // Re-create logical-size context via setTransform on every draw not needed:
-  // we set the scale once after sizing the bitmap.
-
   const game = new Game(canvas, Chess);
-  // Patch canvas size constants: the Game uses 800x900 logical coords; the
-  // canvas bitmap is dpr*800 x dpr*900. We've already applied ctx.scale, so
-  // subsequent draw calls in logical units map to the right physical pixels.
-  // The Game constructor saved this.ctx before scaling — fetch a fresh ref:
-  game.ctx = canvas.getContext("2d");
+
+  // Size the canvas to the usable screen (inside the iPhone safe areas). On a
+  // tall phone the game's height grows to match, so it fills the screen.
+  function fit() {
+    const cs = getComputedStyle(app);
+    const w = app.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const h = app.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const logicalH = game.setViewport(w, h);
+    canvas.width = Math.round(WINDOW_W * dpr);
+    canvas.height = Math.round(logicalH * dpr);
+    canvas.style.aspectRatio = `${WINDOW_W} / ${logicalH}`;
+    canvas.classList.toggle("phone", logicalH !== WINDOW_H_DESKTOP);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    game.ctx = canvas.getContext("2d");
+  }
+  fit();
+  window.addEventListener("resize", fit);
+  window.addEventListener("orientationchange", fit);
 
   await game.start();
 }

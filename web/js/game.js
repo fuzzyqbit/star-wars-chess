@@ -10,11 +10,39 @@ import {
 } from "./themes.js";
 
 export const WINDOW_W = 800;
-export const WINDOW_H = 900;
+export const DESKTOP_H = 900;
+// The logical canvas height. On a tall phone it grows to match the screen
+// (see setViewport) so the page fills the phone instead of leaving bars.
+export let WINDOW_H = DESKTOP_H;
 const BOARD_ORIGIN_X = (WINDOW_W - BOARD_PX) / 2;
-const BOARD_ORIGIN_Y = 90;
-const HUD_Y0 = 820;
-const HUD_Y1 = 870;
+let BOARD_ORIGIN_Y = 90;
+let HUD_Y0 = 820;
+let HUD_Y1 = 870;
+// Phone layout: bigger text, two rows of big buttons, bigger dialogs.
+let PHONE = false;
+let FONT = 1;          // multiplies the HUD font sizes
+let OVERLAY_K = 1;     // scale of the dialogs
+let OVERLAY_DY = 0;    // vertical shift that centres the dialogs
+
+// Pure: picks the layout for a screen of this shape (width x height in CSS px).
+export function layoutFor(viewW, viewH) {
+  const aspect = viewH / viewW;
+  if (!(aspect > 1.25)) {
+    return { phone: false, h: DESKTOP_H, boardY: 90, hudY0: 820, hudY1: 870, font: 1, k: 1, dy: 0 };
+  }
+  const h = Math.min(1700, Math.round(WINDOW_W * aspect));
+  const extra = h - DESKTOP_H;
+  return {
+    phone: true,
+    h,
+    boardY: 110 + Math.round(Math.max(0, extra) * 0.25),
+    hudY0: h - 190,
+    hudY1: h - 30,
+    font: 1.9,
+    k: 1.3,
+    dy: Math.round((h - DESKTOP_H) / 2),
+  };
+}
 
 const PIECE_LETTER = { p: "P", n: "N", b: "B", r: "R", q: "Q", k: "K" };
 
@@ -101,15 +129,15 @@ export class Game {
 
     // Overlay buttons take priority.
     if (this.endgameActive) {
-      this._hitEndgame(x, y);
+      this._hitEndgame(x, y - OVERLAY_DY);
       return;
     }
     if (this.promoActive) {
-      this._hitPromo(x, y);
+      this._hitPromo(...this._toOverlay(x, y));
       return;
     }
     if (this.introActive) {
-      this._hitIntro(x, y);
+      this._hitIntro(...this._toOverlay(x, y));
       return;
     }
     // HUD buttons.
@@ -290,10 +318,56 @@ export class Game {
     this.status = "New game.";
   }
 
+  // ----- layout -----
+
+  // Called by main.js with the usable screen size. Returns the logical height
+  // the canvas should have.
+  setViewport(viewW, viewH) {
+    const L = layoutFor(viewW, viewH);
+    PHONE = L.phone;
+    WINDOW_H = L.h;
+    BOARD_ORIGIN_Y = L.boardY;
+    HUD_Y0 = L.hudY0;
+    HUD_Y1 = L.hudY1;
+    FONT = L.font;
+    OVERLAY_K = L.k;
+    OVERLAY_DY = L.dy;
+    this.board.originY = BOARD_ORIGIN_Y;
+    this.starsCache = null;
+    this._buildHud();
+    return WINDOW_H;
+  }
+
+  // Dialogs are drawn in a 800x900 space that is scaled up and centred.
+  _toOverlay(x, y) {
+    return [
+      (x - WINDOW_W / 2) / OVERLAY_K + WINDOW_W / 2,
+      (y - OVERLAY_DY - DESKTOP_H / 2) / OVERLAY_K + DESKTOP_H / 2,
+    ];
+  }
+
+  _overlayBegin(ctx) {
+    ctx.save();
+    ctx.translate(WINDOW_W / 2, DESKTOP_H / 2 + OVERLAY_DY);
+    ctx.scale(OVERLAY_K, OVERLAY_K);
+    ctx.translate(-WINDOW_W / 2, -DESKTOP_H / 2);
+  }
+
   // ----- HUD -----
 
   _buildHud() {
     this.buttons = [];
+    if (PHONE) {
+      // Two rows: three buttons, then two.
+      const r1 = [HUD_Y0, HUD_Y0 + 76];
+      const r2 = [HUD_Y0 + 90, HUD_Y1];
+      this._addButton("btn_mode", 20, r1[0], 270, r1[1], () => this.toggleMode());
+      this._addButton("btn_side", 275, r1[0], 525, r1[1], () => this.toggleSide());
+      this._addButton("btn_theme", 530, r1[0], 780, r1[1], () => this.toggleTheme());
+      this._addButton("btn_reset", 20, r2[0], 395, r2[1], () => this.newGame());
+      this._addButton("btn_undo", 405, r2[0], 780, r2[1], () => this.undo());
+      return;
+    }
     this._addButton("btn_mode", 20, HUD_Y0, 160, HUD_Y1,
       () => this.toggleMode());
     this._addButton("btn_reset", 170, HUD_Y0, 280, HUD_Y1,
@@ -522,16 +596,17 @@ export class Game {
 
     // Title.
     ctx.fillStyle = "#222";
-    ctx.font = "bold 24px Helvetica, Arial";
+    ctx.font = `bold ${PHONE ? 40 : 24}px Helvetica, Arial`;
     ctx.textAlign = "center";
     ctx.textBaseline = "alphabetic";
-    ctx.fillText("STAR WARS CHESS", WINDOW_W / 2, 36);
+    const titleY = PHONE ? BOARD_ORIGIN_Y - 56 : 36;
+    ctx.fillText("STAR WARS CHESS", WINDOW_W / 2, titleY);
     const meta = this.sprites.themeMeta();
     ctx.fillStyle = "#666";
-    ctx.font = "italic 11px Helvetica, Arial";
+    ctx.font = `italic ${PHONE ? 22 : 11}px Helvetica, Arial`;
     ctx.fillText(
       `${meta.light_name}  vs  ${meta.dark_name}`,
-      WINDOW_W / 2, 60,
+      WINDOW_W / 2, titleY + (PHONE ? 30 : 24),
     );
 
     // Highlights.
@@ -641,14 +716,30 @@ export class Game {
       }
     }
     ctx.fillStyle = "#222";
-    ctx.font = "bold 14px Helvetica, Arial";
+    ctx.font = `bold ${Math.round(14 * FONT)}px Helvetica, Arial`;
     ctx.textAlign = "center";
-    ctx.fillText(turnLabel, WINDOW_W / 2, BOARD_ORIGIN_Y + BOARD_PX + 28);
+    const textY = BOARD_ORIGIN_Y + BOARD_PX;
+    ctx.fillText(turnLabel, WINDOW_W / 2, textY + Math.round(28 * (PHONE ? 1.4 : 1)));
     ctx.fillStyle = "#555";
-    ctx.font = "11px Helvetica, Arial";
+    ctx.font = `${Math.round(11 * FONT)}px Helvetica, Arial`;
     ctx.fillText(
-      this.status, WINDOW_W / 2, BOARD_ORIGIN_Y + BOARD_PX + 50,
+      this.status, WINDOW_W / 2, textY + Math.round(50 * (PHONE ? 1.7 : 1)),
     );
+
+    if (PHONE) {
+      // Skill line and hint sit centred under the status, above the buttons.
+      ctx.fillStyle = "#333";
+      ctx.font = "bold 20px Helvetica, Arial";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        this.ai ? this.ai.statusText() : "Hotseat — 2 players",
+        WINDOW_W / 2, textY + 140,
+      );
+      ctx.fillStyle = "#666";
+      ctx.font = "18px Helvetica, Arial";
+      ctx.fillText("Tap a piece, then where it goes.", WINDOW_W / 2, textY + 170);
+      return;
+    }
 
     // Place above the button row so they don't overlap touch targets.
     if (this.ai) {
@@ -691,7 +782,7 @@ export class Game {
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = "#3c763d";
-      ctx.font = "bold 14px Helvetica, Arial";
+      ctx.font = `bold ${PHONE ? 25 : 14}px Helvetica, Arial`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(
@@ -704,9 +795,15 @@ export class Game {
   // ----- overlays -----
 
   _drawIntroOverlay(ctx) {
-    const meta = this.sprites.themeMeta();
     ctx.fillStyle = "rgba(0,0,0,0.5)";
     ctx.fillRect(0, 0, WINDOW_W, WINDOW_H);
+    this._overlayBegin(ctx);
+    this._drawIntroOverlayBody(ctx);
+    ctx.restore();
+  }
+
+  _drawIntroOverlayBody(ctx) {
+    const meta = this.sprites.themeMeta();
     const py0 = 150;
     const px0 = 120, px1 = WINDOW_W - 120, py1 = 660;
     ctx.fillStyle = "#faf3e0";
@@ -766,6 +863,12 @@ export class Game {
   _drawPromoOverlay(ctx) {
     ctx.fillStyle = "rgba(0,0,0,0.5)";
     ctx.fillRect(0, 0, WINDOW_W, WINDOW_H);
+    this._overlayBegin(ctx);
+    this._drawPromoOverlayBody(ctx);
+    ctx.restore();
+  }
+
+  _drawPromoOverlayBody(ctx) {
     const px0 = 180, py0 = 320, px1 = WINDOW_W - 180, py1 = 500;
     ctx.fillStyle = "#faf3e0";
     ctx.strokeStyle = "#3c763d";
@@ -837,6 +940,8 @@ export class Game {
       ctx.fillRect(sx, sy, 2, 2);
     }
 
+    ctx.save();
+    ctx.translate(0, OVERLAY_DY);
     ctx.fillStyle = "#ffe81f";
     ctx.font = "bold 30px Helvetica, Arial";
     ctx.textAlign = "center";
@@ -874,6 +979,7 @@ export class Game {
       "Press Enter or Esc to play again.",
       WINDOW_W / 2, by1 + 30,
     );
+    ctx.restore();
   }
 }
 
